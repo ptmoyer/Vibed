@@ -1,0 +1,1801 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gem Match</title>
+
+<style>
+    /* General page layout */
+    * {
+        box-sizing: border-box;
+    }
+
+    body {
+        font-family: system-ui, sans-serif;
+        background: #171b30;
+        color: white;
+        margin: 0;
+        padding: 18px;
+        display: flex;
+        justify-content: center;
+    }
+
+    .game {
+        width: min(100%, 480px);
+        text-align: center;
+    }
+
+    h1 {
+        margin: 5px 0 14px;
+    }
+
+    /* Score display */
+    .stats {
+        display: flex;
+        justify-content: space-around;
+        background: #292e4a;
+        padding: 12px;
+        border-radius: 12px;
+        margin-bottom: 14px;
+    }
+
+    .stats strong {
+        font-size: 24px;
+        display: block;
+    }
+
+    /* Game board */
+    .board {
+        display: grid;
+        grid-template-columns: repeat(8, 1fr);
+        gap: 4px;
+        background: #303653;
+        padding: 7px;
+        border-radius: 12px;
+        touch-action: none;
+        user-select: none;
+        position: relative;
+        overflow: hidden;
+    }
+
+    /* Individual board squares */
+    .cell {
+        aspect-ratio: 1;
+        border: 2px solid transparent;
+        border-radius: 9px;
+        display: grid;
+        place-items: center;
+        cursor: grab;
+        font-size: clamp(19px, 6vw, 34px);
+        background: #424967;
+        position: relative;
+        touch-action: none;
+        user-select: none;
+        padding: 0;
+    }
+
+    .cell.selected {
+        border-color: white;
+        background: #697398;
+    }
+
+    .cell.dragging {
+        z-index: 5;
+        cursor: grabbing;
+        filter: brightness(1.2);
+    }
+
+    .cell:focus-visible {
+        outline: 3px solid white;
+    }
+
+    /* Gem inside each square */
+    .gem {
+        display: grid;
+        place-items: center;
+        width: 100%;
+        height: 100%;
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+    }
+
+    button {
+        font: inherit;
+    }
+
+    .actions {
+        display: flex;
+        gap: 10px;
+        justify-content: center;
+        margin: 16px 0;
+    }
+
+    .action {
+        background: #7167ed;
+        color: white;
+        border: 0;
+        border-radius: 9px;
+        padding: 10px 18px;
+        cursor: pointer;
+        font-weight: 600;
+    }
+
+    #message {
+        min-height: 24px;
+        color: #cdd5ff;
+    }
+
+    .hint {
+        font-size: 13px;
+        color: #aeb8d3;
+    }
+</style>
+</head>
+
+<body>
+
+<div class="game">
+
+    <h1>💎 Gem Match</h1>
+
+    <div class="stats">
+        <div>
+            Score
+            <strong id="score">0</strong>
+        </div>
+
+        <div>
+            Moves
+            <strong id="moves">0</strong>
+        </div>
+
+        <div>
+            Best
+            <strong id="best">0</strong>
+        </div>
+    </div>
+
+    <div
+        id="board"
+        class="board"
+        aria-label="Match three game board">
+    </div>
+
+    <div class="actions">
+        <button class="action" id="newGameButton">
+            New Game
+        </button>
+
+        <button class="action" id="hintButton">
+            Hint
+        </button>
+    </div>
+
+    <div id="message" aria-live="polite">
+        Drag or swipe gems to match three!
+    </div>
+
+    <p class="hint">
+        Drag, swipe, or click two gems • Match 3+ • Cascades earn more!
+    </p>
+
+</div>
+
+
+<script>
+"use strict";
+
+(() => {
+
+    // ============================================================
+    // 1. GAME CONFIGURATION
+    // ============================================================
+    //
+    // These constants control the game's basic behavior.
+    // Change them here rather than searching through the code.
+    //
+
+    const BOARD_SIZE = 8;
+
+    const GEM_TYPES = [
+        "🔴",
+        "🟠",
+        "🟡",
+        "🟢",
+        "🔵",
+        "🟣"
+    ];
+
+    const MINIMUM_MATCH_LENGTH = 3;
+
+    const POINTS_PER_GEM = 10;
+
+    const SWAP_ANIMATION_MS = 220;
+    const MATCH_ANIMATION_MS = 260;
+    const BASE_FALL_ANIMATION_MS = 280;
+    const FALL_ANIMATION_PER_ROW_MS = 55;
+    const MAX_EXTRA_FALL_ANIMATION_MS = 250;
+
+    const DRAG_THRESHOLD_PX = 8;
+    const SWIPE_DISTANCE_FRACTION = 0.25;
+
+    const BOARD_GAP_PX = 4;
+
+
+    // ============================================================
+    // 2. HTML ELEMENT REFERENCES
+    // ============================================================
+    //
+    // Store references to HTML elements that we update frequently.
+    //
+
+    const boardElement = document.getElementById("board");
+
+    const scoreElement = document.getElementById("score");
+
+    const movesElement = document.getElementById("moves");
+
+    const bestScoreElement = document.getElementById("best");
+
+    const messageElement = document.getElementById("message");
+
+    const newGameButton = document.getElementById("newGameButton");
+
+    const hintButton = document.getElementById("hintButton");
+
+
+    // ============================================================
+    // 3. GAME STATE
+    // ============================================================
+    //
+    // These variables describe the current state of the game.
+    //
+    // The board is stored as a one-dimensional array.
+    //
+    // For an 8x8 board:
+    //
+    // Row 0 contains positions 0 through 7.
+    // Row 1 contains positions 8 through 15.
+    // Row 2 contains positions 16 through 23.
+    //
+    // Each position contains a number identifying its gem type.
+    //
+    // For example:
+    // 0 = red gem
+    // 1 = orange gem
+    // 2 = yellow gem
+    //
+    // A null value represents an empty position.
+    //
+
+    let gameBoard = [];
+
+    let currentScore = 0;
+
+    let totalMoves = 0;
+
+    let bestScore = 0;
+
+    let selectedGemPosition = null;
+
+    // Prevents input while animations are running.
+    let isBoardBusy = false;
+
+    // Stores information about the current mouse/touch gesture.
+    let activeDragGesture = null;
+
+    // Incremented whenever a new game starts.
+    // This prevents animations from an old game from
+    // modifying a newly started game.
+    let gameVersion = 0;
+
+
+    // ============================================================
+    // 4. GENERAL UTILITY FUNCTIONS
+    // ============================================================
+
+    /**
+     * Pause execution for a specified number of milliseconds.
+     *
+     * Used to coordinate animation sequences.
+     */
+    function wait(milliseconds) {
+
+        return new Promise(resolve => {
+            setTimeout(resolve, milliseconds);
+        });
+
+    }
+
+
+    /**
+     * Generate a random gem type.
+     *
+     * Returns an integer between 0 and GEM_TYPES.length - 1.
+     */
+    function generateRandomGem() {
+
+        return Math.floor(Math.random() * GEM_TYPES.length);
+
+    }
+
+
+    /**
+     * Convert a row and column into an array position.
+     *
+     * Example:
+     * row = 2, column = 3
+     *
+     * position = 2 * 8 + 3 = 19
+     */
+    function getBoardPosition(row, column) {
+
+        return row * BOARD_SIZE + column;
+
+    }
+
+
+    /**
+     * Determine the row containing a particular position.
+     */
+    function getRow(position) {
+
+        return Math.floor(position / BOARD_SIZE);
+
+    }
+
+
+    /**
+     * Determine the column containing a particular position.
+     */
+    function getColumn(position) {
+
+        return position % BOARD_SIZE;
+
+    }
+
+
+    /**
+     * Check whether two board positions are adjacent.
+     *
+     * Diagonal positions are NOT considered adjacent.
+     *
+     * We calculate the Manhattan distance:
+     *
+     * |row difference| + |column difference|
+     *
+     * Adjacent squares have a distance of exactly 1.
+     */
+    function arePositionsAdjacent(firstPosition, secondPosition) {
+
+        const rowDifference = Math.abs(
+            getRow(firstPosition) - getRow(secondPosition)
+        );
+
+        const columnDifference = Math.abs(
+            getColumn(firstPosition) - getColumn(secondPosition)
+        );
+
+        return rowDifference + columnDifference === 1;
+
+    }
+
+
+    /**
+     * Exchange the contents of two positions in the game board.
+     *
+     * This changes the game data, not the HTML display.
+     */
+    function swapGemsInBoard(firstPosition, secondPosition) {
+
+        const temporaryGem = gameBoard[firstPosition];
+
+        gameBoard[firstPosition] = gameBoard[secondPosition];
+
+        gameBoard[secondPosition] = temporaryGem;
+
+    }
+
+
+    /**
+     * Return the gem element inside a particular board cell.
+     */
+    function getGemElement(position) {
+
+        const cellElement = boardElement.children[position];
+
+        return cellElement?.querySelector(".gem") ?? null;
+
+    }
+
+
+    /**
+     * Return the vertical distance between adjacent board rows.
+     *
+     * This is used to calculate how far gems must fall.
+     */
+    function getCellStepSize() {
+
+        const firstCell = boardElement.children[0];
+
+        if (!firstCell) {
+            return 0;
+        }
+
+        return firstCell.getBoundingClientRect().height + BOARD_GAP_PX;
+
+    }
+
+
+    // ============================================================
+    // 5. MATCH DETECTION
+    // ============================================================
+
+    /**
+     * Find every gem that belongs to a horizontal or vertical
+     * match of at least MINIMUM_MATCH_LENGTH gems.
+     *
+     * Returns an array containing the matching board positions.
+     *
+     * A Set is used internally so that a gem belonging to both
+     * a horizontal and vertical match is only counted once.
+     */
+    function findAllMatches() {
+
+        const matchedPositions = new Set();
+
+        // Check every position on the board.
+        for (let row = 0; row < BOARD_SIZE; row++) {
+
+            for (let column = 0; column < BOARD_SIZE; column++) {
+
+                const currentPosition = getBoardPosition(row, column);
+
+                const currentGem = gameBoard[currentPosition];
+
+                // Empty positions cannot form matches.
+                if (currentGem === null) {
+                    continue;
+                }
+
+
+                // ------------------------------------------------
+                // Check for horizontal matches.
+                // ------------------------------------------------
+
+                const enoughHorizontalSpace =
+                    column <= BOARD_SIZE - MINIMUM_MATCH_LENGTH;
+
+                if (enoughHorizontalSpace) {
+
+                    let isHorizontalMatch = true;
+
+                    // Check the next gems in this row.
+                    for (
+                        let offset = 1;
+                        offset < MINIMUM_MATCH_LENGTH;
+                        offset++
+                    ) {
+
+                        const nextPosition =
+                            getBoardPosition(row, column + offset);
+
+                        if (gameBoard[nextPosition] !== currentGem) {
+
+                            isHorizontalMatch = false;
+                            break;
+
+                        }
+
+                    }
+
+                    // If at least three match, continue looking
+                    // for additional matching gems in the row.
+                    if (isHorizontalMatch) {
+
+                        let matchingColumn = column;
+
+                        while (
+                            matchingColumn < BOARD_SIZE &&
+                            gameBoard[
+                                getBoardPosition(row, matchingColumn)
+                            ] === currentGem
+                        ) {
+
+                            matchedPositions.add(
+                                getBoardPosition(row, matchingColumn)
+                            );
+
+                            matchingColumn++;
+
+                        }
+
+                    }
+
+                }
+
+
+                // ------------------------------------------------
+                // Check for vertical matches.
+                // ------------------------------------------------
+
+                const enoughVerticalSpace =
+                    row <= BOARD_SIZE - MINIMUM_MATCH_LENGTH;
+
+                if (enoughVerticalSpace) {
+
+                    let isVerticalMatch = true;
+
+                    for (
+                        let offset = 1;
+                        offset < MINIMUM_MATCH_LENGTH;
+                        offset++
+                    ) {
+
+                        const nextPosition =
+                            getBoardPosition(row + offset, column);
+
+                        if (gameBoard[nextPosition] !== currentGem) {
+
+                            isVerticalMatch = false;
+                            break;
+
+                        }
+
+                    }
+
+                    if (isVerticalMatch) {
+
+                        let matchingRow = row;
+
+                        while (
+                            matchingRow < BOARD_SIZE &&
+                            gameBoard[
+                                getBoardPosition(matchingRow, column)
+                            ] === currentGem
+                        ) {
+
+                            matchedPositions.add(
+                                getBoardPosition(matchingRow, column)
+                            );
+
+                            matchingRow++;
+
+                        }
+
+                    }
+
+                }
+
+            }
+
+        }
+
+        return Array.from(matchedPositions);
+
+    }
+
+
+    // ============================================================
+    // 6. FINDING POSSIBLE MOVES
+    // ============================================================
+
+    /**
+     * Find a legal move that creates at least one match.
+     *
+     * For each position, temporarily swap it with its neighbor.
+     *
+     * If the swap creates a match, return those two positions.
+     *
+     * Otherwise, undo the temporary swap and keep searching.
+     *
+     * Returns null when no possible move exists.
+     */
+    function findPossibleMove() {
+
+        for (
+            let position = 0;
+            position < gameBoard.length;
+            position++
+        ) {
+
+            // Only check right and down.
+            // This avoids testing the same swap twice.
+            const neighboringPositions = [
+                position + 1,
+                position + BOARD_SIZE
+            ];
+
+            for (const neighborPosition of neighboringPositions) {
+
+                if (neighborPosition >= gameBoard.length) {
+                    continue;
+                }
+
+                if (!arePositionsAdjacent(position, neighborPosition)) {
+                    continue;
+                }
+
+                // Temporarily perform the swap.
+                swapGemsInBoard(position, neighborPosition);
+
+                const createsMatch = findAllMatches().length > 0;
+
+                // Restore the original board.
+                swapGemsInBoard(position, neighborPosition);
+
+                if (createsMatch) {
+
+                    return [position, neighborPosition];
+
+                }
+
+            }
+
+        }
+
+        return null;
+
+    }
+
+
+    // ============================================================
+    // 7. DISPLAYING THE GAME BOARD
+    // ============================================================
+
+    /**
+     * Update the score, moves, and best-score display.
+     */
+    function updateScoreDisplay() {
+
+        scoreElement.textContent = currentScore;
+
+        movesElement.textContent = totalMoves;
+
+        bestScoreElement.textContent = bestScore;
+
+    }
+
+
+    /**
+     * Rebuild the visible board from the gameBoard array.
+     *
+     * Each array position becomes an HTML button.
+     *
+     * Each button contains a gem element if that position
+     * is not empty.
+     *
+     * Pointer event listeners allow mouse dragging and
+     * touchscreen swiping.
+     */
+    function renderBoard() {
+
+        boardElement.innerHTML = "";
+
+        gameBoard.forEach((gemType, position) => {
+
+            const cellElement = document.createElement("button");
+
+            cellElement.type = "button";
+
+            cellElement.className = "cell";
+
+            cellElement.dataset.position = position;
+
+            // Highlight the currently selected gem.
+            if (selectedGemPosition === position) {
+
+                cellElement.classList.add("selected");
+
+            }
+
+            // Create an accessible description.
+            const rowNumber = getRow(position) + 1;
+
+            const columnNumber = getColumn(position) + 1;
+
+            const gemDescription =
+                gemType === null ? "empty" : GEM_TYPES[gemType];
+
+            cellElement.setAttribute(
+                "aria-label",
+                `Row ${rowNumber}, column ${columnNumber}, ${gemDescription}`
+            );
+
+
+            // Add the visible gem.
+            if (gemType !== null) {
+
+                const gemElement = document.createElement("span");
+
+                gemElement.className = "gem";
+
+                gemElement.textContent = GEM_TYPES[gemType];
+
+                cellElement.appendChild(gemElement);
+
+            }
+
+
+            // Mouse and touch interaction.
+            cellElement.addEventListener(
+                "pointerdown",
+                handlePointerDown
+            );
+
+            cellElement.addEventListener(
+                "pointermove",
+                handlePointerMove
+            );
+
+            cellElement.addEventListener(
+                "pointerup",
+                handlePointerUp
+            );
+
+            cellElement.addEventListener(
+                "pointercancel",
+                handlePointerCancel
+            );
+
+
+            // Keyboard interaction.
+            cellElement.addEventListener("keydown", event => {
+
+                if (event.key === "Enter" || event.key === " ") {
+
+                    event.preventDefault();
+
+                    handleGemSelection(position);
+
+                }
+
+            });
+
+            boardElement.appendChild(cellElement);
+
+        });
+
+        updateScoreDisplay();
+
+    }
+
+
+    // ============================================================
+    // 8. STARTING A NEW GAME
+    // ============================================================
+
+    /**
+     * Create a random board without any starting matches.
+     *
+     * The generated board must also contain at least one
+     * possible move.
+     */
+    function generateStartingBoard() {
+
+        let hasPossibleMove = false;
+
+        do {
+
+            gameBoard = Array.from(
+                { length: BOARD_SIZE * BOARD_SIZE },
+                generateRandomGem
+            );
+
+            // Remove matches that were created randomly.
+            for (let row = 0; row < BOARD_SIZE; row++) {
+
+                for (let column = 0; column < BOARD_SIZE; column++) {
+
+                    const position = getBoardPosition(row, column);
+
+                    let createsHorizontalMatch;
+                    let createsVerticalMatch;
+
+                    do {
+
+                        createsHorizontalMatch =
+                            column >= 2 &&
+                            gameBoard[position] === gameBoard[position - 1] &&
+                            gameBoard[position] === gameBoard[position - 2];
+
+                        createsVerticalMatch =
+                            row >= 2 &&
+                            gameBoard[position] ===
+                                gameBoard[position - BOARD_SIZE] &&
+                            gameBoard[position] ===
+                                gameBoard[position - BOARD_SIZE * 2];
+
+                        if (
+                            createsHorizontalMatch ||
+                            createsVerticalMatch
+                        ) {
+
+                            gameBoard[position] = generateRandomGem();
+
+                        }
+
+                    } while (
+                        createsHorizontalMatch ||
+                        createsVerticalMatch
+                    );
+
+                }
+
+            }
+
+            hasPossibleMove = findPossibleMove() !== null;
+
+        } while (!hasPossibleMove);
+
+    }
+
+
+    /**
+     * Reset the game and generate a fresh board.
+     */
+    function startNewGame() {
+
+        gameVersion++;
+
+        currentScore = 0;
+
+        totalMoves = 0;
+
+        selectedGemPosition = null;
+
+        activeDragGesture = null;
+
+        isBoardBusy = false;
+
+        generateStartingBoard();
+
+        messageElement.textContent =
+            "Drag or swipe gems to match three!";
+
+        renderBoard();
+
+    }
+
+
+    // ============================================================
+    // 9. POINTER INPUT: MOUSE AND TOUCH
+    // ============================================================
+
+    /**
+     * Called when the player presses down on a gem.
+     *
+     * Save the starting position of the pointer so that
+     * subsequent movement can be interpreted as a drag.
+     */
+    function handlePointerDown(event) {
+
+        if (isBoardBusy || activeDragGesture !== null) {
+            return;
+        }
+
+        // Only accept the primary mouse button.
+        if (event.button !== 0) {
+            return;
+        }
+
+        const gemPosition = Number(
+            event.currentTarget.dataset.position
+        );
+
+        activeDragGesture = {
+
+            pointerId: event.pointerId,
+
+            gemPosition: gemPosition,
+
+            startingX: event.clientX,
+
+            startingY: event.clientY,
+
+            hasDragged: false
+
+        };
+
+        // Continue receiving pointer events even if the
+        // pointer moves outside the original cell.
+        event.currentTarget.setPointerCapture(event.pointerId);
+
+    }
+
+
+    /**
+     * Called while the pointer moves.
+     *
+     * Once the pointer has moved far enough, visually move
+     * the selected gem in the dominant swipe direction.
+     */
+    function handlePointerMove(event) {
+
+        if (activeDragGesture === null || isBoardBusy) {
+            return;
+        }
+
+        const gesture = activeDragGesture;
+
+        if (event.pointerId !== gesture.pointerId) {
+            return;
+        }
+
+        const horizontalMovement =
+            event.clientX - gesture.startingX;
+
+        const verticalMovement =
+            event.clientY - gesture.startingY;
+
+        const totalDistance = Math.hypot(
+            horizontalMovement,
+            verticalMovement
+        );
+
+        if (totalDistance > DRAG_THRESHOLD_PX) {
+
+            gesture.hasDragged = true;
+
+        }
+
+        if (!gesture.hasDragged) {
+            return;
+        }
+
+        const cellElement =
+            boardElement.children[gesture.gemPosition];
+
+        const gemElement = getGemElement(gesture.gemPosition);
+
+        if (!gemElement) {
+            return;
+        }
+
+        const maximumDragDistance =
+            cellElement.getBoundingClientRect().width +
+            BOARD_GAP_PX;
+
+        let visualX = 0;
+
+        let visualY = 0;
+
+
+        // Restrict movement to the dominant direction.
+        if (
+            Math.abs(horizontalMovement) >
+            Math.abs(verticalMovement)
+        ) {
+
+            visualX = Math.max(
+                -maximumDragDistance,
+                Math.min(maximumDragDistance, horizontalMovement)
+            );
+
+        } else {
+
+            visualY = Math.max(
+                -maximumDragDistance,
+                Math.min(maximumDragDistance, verticalMovement)
+            );
+
+        }
+
+        gemElement.style.transition = "none";
+
+        gemElement.style.transform =
+            `translate(${visualX}px, ${visualY}px)`;
+
+        cellElement.classList.add("dragging");
+
+    }
+
+
+    /**
+     * Return a dragged gem to its original position.
+     *
+     * Used when a drag is canceled or does not reach
+     * a neighboring square.
+     */
+    function resetDraggedGem(position) {
+
+        const gemElement = getGemElement(position);
+
+        const cellElement = boardElement.children[position];
+
+        if (gemElement) {
+
+            gemElement.style.transition = "transform 180ms ease";
+
+            gemElement.style.transform = "";
+
+        }
+
+        if (cellElement) {
+
+            cellElement.classList.remove("dragging");
+
+        }
+
+    }
+
+
+    /**
+     * Called when the pointer is released.
+     *
+     * Determine whether the player clicked a gem or swiped
+     * toward an adjacent position.
+     */
+    function handlePointerUp(event) {
+
+        if (activeDragGesture === null) {
+            return;
+        }
+
+        const gesture = activeDragGesture;
+
+        if (event.pointerId !== gesture.pointerId) {
+            return;
+        }
+
+        activeDragGesture = null;
+
+
+        // A press without significant movement counts as a click.
+        if (!gesture.hasDragged) {
+
+            handleGemSelection(gesture.gemPosition);
+
+            return;
+
+        }
+
+        const horizontalMovement =
+            event.clientX - gesture.startingX;
+
+        const verticalMovement =
+            event.clientY - gesture.startingY;
+
+        const startingPosition = gesture.gemPosition;
+
+        const cellElement =
+            boardElement.children[startingPosition];
+
+        const cellWidth =
+            cellElement.getBoundingClientRect().width;
+
+        const minimumSwipeDistance =
+            (cellWidth + BOARD_GAP_PX) *
+            SWIPE_DISTANCE_FRACTION;
+
+        let targetPosition = null;
+
+
+        // Only accept a swipe that travels far enough.
+        if (
+            Math.max(
+                Math.abs(horizontalMovement),
+                Math.abs(verticalMovement)
+            ) >= minimumSwipeDistance
+        ) {
+
+            if (
+                Math.abs(horizontalMovement) >
+                Math.abs(verticalMovement)
+            ) {
+
+                // Horizontal swipe.
+                targetPosition =
+                    startingPosition +
+                    (horizontalMovement > 0 ? 1 : -1);
+
+            } else {
+
+                // Vertical swipe.
+                targetPosition =
+                    startingPosition +
+                    (verticalMovement > 0 ? BOARD_SIZE : -BOARD_SIZE);
+
+            }
+
+        }
+
+
+        const targetIsValid =
+            targetPosition !== null &&
+            targetPosition >= 0 &&
+            targetPosition < gameBoard.length &&
+            arePositionsAdjacent(startingPosition, targetPosition);
+
+
+        if (targetIsValid) {
+
+            selectedGemPosition = null;
+
+            performPlayerSwap(startingPosition, targetPosition);
+
+        } else {
+
+            resetDraggedGem(startingPosition);
+
+        }
+
+    }
+
+
+    /**
+     * Handle a canceled pointer gesture.
+     *
+     * This can happen if the browser interrupts touch input.
+     */
+    function handlePointerCancel(event) {
+
+        if (activeDragGesture === null) {
+            return;
+        }
+
+        if (event.pointerId !== activeDragGesture.pointerId) {
+            return;
+        }
+
+        const originalPosition = activeDragGesture.gemPosition;
+
+        activeDragGesture = null;
+
+        resetDraggedGem(originalPosition);
+
+    }
+
+
+    // ============================================================
+    // 10. CLICK-TO-SWAP INPUT
+    // ============================================================
+
+    /**
+     * Allow the player to select two adjacent gems by clicking.
+     *
+     * First click: select a gem.
+     * Second click: attempt a swap.
+     */
+    async function handleGemSelection(position) {
+
+        if (isBoardBusy) {
+            return;
+        }
+
+        // No gem currently selected.
+        if (selectedGemPosition === null) {
+
+            selectedGemPosition = position;
+
+            renderBoard();
+
+            return;
+
+        }
+
+        // Clicking the selected gem again deselects it.
+        if (selectedGemPosition === position) {
+
+            selectedGemPosition = null;
+
+            renderBoard();
+
+            return;
+
+        }
+
+        // Clicking a non-adjacent gem changes the selection.
+        if (
+            !arePositionsAdjacent(selectedGemPosition, position)
+        ) {
+
+            selectedGemPosition = position;
+
+            renderBoard();
+
+            return;
+
+        }
+
+        const firstPosition = selectedGemPosition;
+
+        selectedGemPosition = null;
+
+        await performPlayerSwap(firstPosition, position);
+
+    }
+
+
+    // ============================================================
+    // 11. SWAP ANIMATION
+    // ============================================================
+
+    /**
+     * Animate two gems moving into each other's positions.
+     *
+     * This only changes their visual positions.
+     * It does not modify the gameBoard array.
+     */
+    async function animateGemSwap(firstPosition, secondPosition) {
+
+        const firstGemElement = getGemElement(firstPosition);
+
+        const secondGemElement = getGemElement(secondPosition);
+
+        if (!firstGemElement || !secondGemElement) {
+            return;
+        }
+
+        const firstCellRectangle =
+            boardElement.children[firstPosition].getBoundingClientRect();
+
+        const secondCellRectangle =
+            boardElement.children[secondPosition].getBoundingClientRect();
+
+        const horizontalDistance =
+            secondCellRectangle.left - firstCellRectangle.left;
+
+        const verticalDistance =
+            secondCellRectangle.top - firstCellRectangle.top;
+
+
+        // Move each gem toward the other gem's cell.
+        firstGemElement.style.transition =
+            `transform ${SWAP_ANIMATION_MS}ms ease`;
+
+        secondGemElement.style.transition =
+            `transform ${SWAP_ANIMATION_MS}ms ease`;
+
+        firstGemElement.style.transform =
+            `translate(${horizontalDistance}px, ${verticalDistance}px)`;
+
+        secondGemElement.style.transform =
+            `translate(${-horizontalDistance}px, ${-verticalDistance}px)`;
+
+
+        await wait(SWAP_ANIMATION_MS + 20);
+
+    }
+
+
+    // ============================================================
+    // 12. PERFORMING A PLAYER'S SWAP
+    // ============================================================
+
+    /**
+     * Attempt a swap requested by the player.
+     *
+     * Steps:
+     *
+     * 1. Animate the swap.
+     * 2. Update the board data.
+     * 3. Check whether a match was created.
+     * 4. Reverse invalid swaps.
+     * 5. Resolve valid matches and cascades.
+     */
+    async function performPlayerSwap(firstPosition, secondPosition) {
+
+        if (isBoardBusy) {
+            return;
+        }
+
+        isBoardBusy = true;
+
+        const versionAtStart = gameVersion;
+
+
+        // Animate the two gems changing places.
+        await animateGemSwap(firstPosition, secondPosition);
+
+        // Stop if the player started a new game.
+        if (versionAtStart !== gameVersion) {
+            return;
+        }
+
+        // Update the underlying game data.
+        swapGemsInBoard(firstPosition, secondPosition);
+
+        renderBoard();
+
+
+        const matchedPositions = findAllMatches();
+
+
+        // --------------------------------------------------------
+        // Invalid swap: animate the gems returning.
+        // --------------------------------------------------------
+
+        if (matchedPositions.length === 0) {
+
+            await animateGemSwap(firstPosition, secondPosition);
+
+            if (versionAtStart !== gameVersion) {
+                return;
+            }
+
+            swapGemsInBoard(firstPosition, secondPosition);
+
+            renderBoard();
+
+            messageElement.textContent =
+                "No match! Try another swap.";
+
+            isBoardBusy = false;
+
+            return;
+
+        }
+
+
+        // --------------------------------------------------------
+        // Valid swap: count the move and resolve matches.
+        // --------------------------------------------------------
+
+        totalMoves++;
+
+        updateScoreDisplay();
+
+        await resolveMatchesAndCascades(versionAtStart);
+
+        if (versionAtStart !== gameVersion) {
+            return;
+        }
+
+
+        // If no moves remain, generate another playable board.
+        if (findPossibleMove() === null) {
+
+            messageElement.textContent =
+                "No moves left! Shuffling...";
+
+            await wait(450);
+
+            if (versionAtStart !== gameVersion) {
+                return;
+            }
+
+            generateStartingBoard();
+
+            renderBoard();
+
+        }
+
+        isBoardBusy = false;
+
+    }
+
+
+    // ============================================================
+    // 13. MATCH DISAPPEARANCE ANIMATION
+    // ============================================================
+
+    /**
+     * Animate matched gems shrinking and fading away.
+     *
+     * The game data is cleared after the animation finishes.
+     */
+    async function animateMatchedGems(matchedPositions) {
+
+        const animationPromises = [];
+
+        for (const position of matchedPositions) {
+
+            const gemElement = getGemElement(position);
+
+            if (!gemElement) {
+                continue;
+            }
+
+            const animation = gemElement.animate(
+
+                [
+                    {
+                        transform: "scale(1)",
+                        opacity: 1
+                    },
+
+                    {
+                        transform: "scale(1.2)",
+                        opacity: 1,
+                        offset: 0.25
+                    },
+
+                    {
+                        transform: "scale(0)",
+                        opacity: 0
+                    }
+                ],
+
+                {
+                    duration: MATCH_ANIMATION_MS,
+                    easing: "ease-in",
+                    fill: "forwards"
+                }
+
+            );
+
+            animationPromises.push(
+                animation.finished.catch(() => {})
+            );
+
+        }
+
+        // Wait until all matched gems have disappeared.
+        await Promise.all(animationPromises);
+
+        // Mark the matched positions as empty.
+        for (const position of matchedPositions) {
+
+            gameBoard[position] = null;
+
+        }
+
+    }
+
+
+    // ============================================================
+    // 14. GRAVITY AND FALLING GEMS
+    // ============================================================
+
+    /**
+     * Move existing gems downward to fill empty spaces.
+     *
+     * Then generate new gems above the board and animate
+     * them falling into the remaining empty positions.
+     *
+     * The calculation is performed one column at a time.
+     */
+    async function animateFallingGems() {
+
+        // Save the board before gravity is applied.
+        const previousBoard = [...gameBoard];
+
+        // Create an empty board for the final arrangement.
+        const updatedBoard = Array(
+            BOARD_SIZE * BOARD_SIZE
+        ).fill(null);
+
+        // Each entry describes one gem's movement.
+        const fallingGemMovements = [];
+
+
+        // --------------------------------------------------------
+        // Process each column independently.
+        // --------------------------------------------------------
+
+        for (let column = 0; column < BOARD_SIZE; column++) {
+
+            // Start filling from the bottom row.
+            let destinationRow = BOARD_SIZE - 1;
+
+
+            // ----------------------------------------------------
+            // Move surviving gems toward the bottom.
+            // ----------------------------------------------------
+
+            for (
+                let sourceRow = BOARD_SIZE - 1;
+                sourceRow >= 0;
+                sourceRow--
+            ) {
+
+                const sourcePosition =
+                    getBoardPosition(sourceRow, column);
+
+                const gemType = previousBoard[sourcePosition];
+
+                // Ignore empty spaces.
+                if (gemType === null) {
+                    continue;
+                }
+
+                const destinationPosition =
+                    getBoardPosition(destinationRow, column);
+
+                updatedBoard[destinationPosition] = gemType;
+
+
+                // Record movement only when the gem changes rows.
+                if (sourceRow !== destinationRow) {
+
+                    fallingGemMovements.push({
+
+                        destinationPosition: destinationPosition,
+
+                        startingRow: sourceRow,
+
+                        endingRow: destinationRow
+
+                    });
+
+                }
+
+                destinationRow--;
+
+            }
+
+
+            // ----------------------------------------------------
+            // Generate new gems to fill remaining empty spaces.
+            // ----------------------------------------------------
+
+            // The first new gem begins just above the board.
+            // Additional new gems begin progressively higher.
+            let newGemStartingRow = -1;
+
+            for (
+                let row = destinationRow;
+                row >= 0;
+                row--
+            ) {
+
+                const destinationPosition =
+                    getBoardPosition(row, column);
+
+                updatedBoard[destinationPosition] =
+                    generateRandomGem();
+
+                fallingGemMovements.push({
+
+                    destinationPosition: destinationPosition,
+
+                    startingRow: newGemStartingRow,
+
+                    endingRow: row
+
+                });
+
+                newGemStartingRow--;
+
+            }
+
+        }
+
+
+        // --------------------------------------------------------
+        // Display the new arrangement.
+        // --------------------------------------------------------
+
+        // The gems are rendered in their destination cells.
+        // Animation temporarily moves them back to their
+        // starting positions, then lets them fall into place.
+        gameBoard = updatedBoard;
+
+        renderBoard();
+
+
+        // --------------------------------------------------------
+        // Animate all falling gems simultaneously.
+        // --------------------------------------------------------
+
+        const animationPromises = [];
+
+        const rowHeight = getCellStepSize();
+
+        for (const movement of fallingGemMovements) {
+
+            const gemElement =
+                getGemElement(movement.destinationPosition);
+
+            if (!gemElement) {
+                continue;
+            }
+
+            const numberOfRowsFallen =
+                movement.endingRow - movement.startingRow;
+
+            const startingVerticalOffset =
+                -numberOfRowsFallen * rowHeight;
+
+            const extraAnimationTime = Math.min(
+                numberOfRowsFallen * FALL_ANIMATION_PER_ROW_MS,
+                MAX_EXTRA_FALL_ANIMATION_MS
+            );
+
+            const animationDuration =
+                BASE_FALL_ANIMATION_MS + extraAnimationTime;
+
+
+            // Animate from the original row to the destination.
+            const animation = gemElement.animate(
+
+                [
+                    {
+                        transform:
+                            `translateY(${startingVerticalOffset}px)`
+                    },
+
+                    {
+                        transform: "translateY(0)"
+                    }
+                ],
+
+                {
+                    duration: animationDuration,
+
+                    easing: "cubic-bezier(.2, .75, .3, 1)",
+
+                    fill: "both"
+                }
+
+            );
+
+            animationPromises.push(
+                animation.finished.catch(() => {})
+            );
+
+        }
+
+        // Wait until every gem finishes falling.
+        await Promise.all(animationPromises);
+
+    }
+
+
+    // ============================================================
+    // 15. RESOLVING MATCHES AND CASCADES
+    // ============================================================
+
+    /**
+     * Repeatedly resolve matches until the board is stable.
+     *
+     * A cascade occurs when falling gems automatically
+     * create additional matches.
+     *
+     * Cascades receive increasing score multipliers.
+     */
+    async function resolveMatchesAndCascades(versionAtStart) {
+
+        let cascadeMultiplier = 0;
+
+        while (true) {
+
+            const matchedPositions = findAllMatches();
+
+            // Stop when no matches remain.
+            if (matchedPositions.length === 0) {
+                break;
+            }
+
+            cascadeMultiplier++;
+
+
+            // ----------------------------------------------------
+            // Calculate points.
+            // ----------------------------------------------------
+
+            const pointsEarned =
+                matchedPositions.length *
+                POINTS_PER_GEM *
+                cascadeMultiplier;
+
+            currentScore += pointsEarned;
+
+            bestScore = Math.max(bestScore, currentScore);
+
+            updateScoreDisplay();
+
+
+            // ----------------------------------------------------
+            // Display a message about the match.
+            // ----------------------------------------------------
+
+            if (cascadeMultiplier > 1) {
+
+                messageElement.textContent =
+                    `Cascade x${cascadeMultiplier}! +${pointsEarned}`;
+
+            } else {
+
+                messageElement.textContent =
+                    `Matched ${matchedPositions.length} gems!`;
+
+            }
+
+
+            // ----------------------------------------------------
+            // Remove matched gems.
+            // ----------------------------------------------------
+
+            await animateMatchedGems(matchedPositions);
+
+            if (versionAtStart !== gameVersion) {
+                return;
+            }
+
+
+            // ----------------------------------------------------
+            // Apply gravity and generate replacement gems.
+            // ----------------------------------------------------
+
+            await animateFallingGems();
+
+            if (versionAtStart !== gameVersion) {
+                return;
+            }
+
+
+            // The loop now checks the board again.
+            //
+            // If the falling gems created another match,
+            // another cascade begins automatically.
+
+        }
+
+    }
+
+
+    // ============================================================
+    // 16. HINT SYSTEM
+    // ============================================================
+
+    /**
+     * Highlight one possible move.
+     *
+     * The first gem is selected normally.
+     * The second gem receives a yellow outline.
+     */
+    function showHint() {
+
+        if (isBoardBusy) {
+            return;
+        }
+
+        const possibleMove = findPossibleMove();
+
+        if (possibleMove === null) {
+
+            messageElement.textContent =
+                "No possible moves available.";
+
+            return;
+
+        }
+
+        const [firstPosition, secondPosition] = possibleMove;
+
+        selectedGemPosition = firstPosition;
+
+        renderBoard();
+
+        const secondCell = boardElement.children[secondPosition];
+
+        secondCell.style.borderColor = "#facc15";
+
+        messageElement.textContent =
+            "Swap the highlighted gem with the yellow-outlined neighbor.";
+
+    }
+
+
+    // ============================================================
+    // 17. BUTTON EVENT LISTENERS
+    // ============================================================
+
+    /**
+     * Start a fresh game when the New Game button is clicked.
+     */
+    newGameButton.addEventListener("click", startNewGame);
+
+
+    /**
+     * Show a possible move when the Hint button is clicked.
+     */
+    hintButton.addEventListener("click", showHint);
+
+
+    // ============================================================
+    // 18. INITIALIZE THE GAME
+    // ============================================================
+
+    // Start the first game as soon as the page loads.
+    startNewGame();
+
+})();
+</script>
+
+</body>
+</html>
